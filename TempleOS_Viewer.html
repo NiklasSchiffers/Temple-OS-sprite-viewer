@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Temple OS sprite viewer</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: monospace; background: #121212; color: #e0e0e0; margin: 0; display: flex; flex-direction: column; height: 100vh; }
+  header { background: #1e1e2e; padding: 10px 16px; border-bottom: 2px solid #333; display: flex; align-items: center; gap: 16px; }
+  header h2 { margin: 0; font-size: 16px; color: #55ffff; }
+  .btn { background: #0000aa; color: #fff; border: 1px solid #5555ff; padding: 6px 12px; cursor: pointer; font-family: monospace; font-size: 13px; border-radius: 4px; }
+  .btn:hover { background: #5555ff; }
+  #main { display: flex; flex: 1; overflow: hidden; }
+  #code-pane { width: 42%; overflow: auto; padding: 16px; border-right: 2px solid #333; white-space: pre; font-size: 13px; line-height: 1.4; background: #0d0d0d; }
+  #sprite-pane { width: 58%; overflow: auto; padding: 16px; }
+  #cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 14px; }
+  .card { background: #1a1a1a; border: 1px solid #3a3a3a; padding: 10px; border-radius: 6px; }
+  .card-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 12px; }
+  canvas { background: #000; border: 1px solid #555; display: block; width: 100%; height: 220px; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  .controls { font-size: 11px; color: #aaa; margin-top: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <h2>Temple OS sprite viewer</h2>
+  <label class="btn">
+    Open .HC File from Desktop
+    <input type="file" id="fileInput" accept=".hc,.HC,.dd,.DD" style="display:none">
+  </label>
+  <button class="btn" id="copyCodeBtn" style="display:none">Copy Clean HolyC</button>
+  <span id="status" style="color:#ffff55; font-size:13px;">Select any .HC file to view its code and all 2D/3D sprites.</span>
+</header>
+<div id="main">
+  <div id="code-pane">No file loaded yet.</div>
+  <div id="sprite-pane"><div id="cards"></div></div>
+</div>
+<script>
+const PAL = [
+  "#000000", "#0000AA", "#00AA00", "#00AAAA",
+  "#AA0000", "#AA00AA", "#AA5500", "#AAAAAA",
+  "#555555", "#5555FF", "#55FF55", "#55FFFF",
+  "#FF5555", "#FF55FF", "#FFFF55", "#FFFFFF"
+];
+const PAL_NAMES = [
+  "BLACK", "BLUE", "GREEN", "CYAN", "RED", "PURPLE", "BROWN", "LTGRAY",
+  "DKGRAY", "LTBLUE", "LTGREEN", "LTCYAN", "LTRED", "LTPURPLE", "YELLOW", "WHITE"
+];
+let cleanSource = "";
+document.getElementById("copyCodeBtn").onclick = () => {
+  navigator.clipboard.writeText(cleanSource);
+  document.getElementById("status").textContent = "Clean HolyC copied to clipboard!";
+};
+document.getElementById("fileInput").onchange = async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const buf = new Uint8Array(await file.arrayBuffer());
+  let zeroIdx = buf.indexOf(0);
+  let textBytes = zeroIdx >= 0 ? buf.slice(0, zeroIdx) : buf;
+  let binBytes = zeroIdx >= 0 ? buf.slice(zeroIdx + 1) : new Uint8Array(0);
+  cleanSource = new TextDecoder("latin1").decode(textBytes);
+  document.getElementById("code-pane").textContent = cleanSource;
+  document.getElementById("copyCodeBtn").style.display = "inline-block";
+  const cards = document.getElementById("cards");
+  cards.innerHTML = "";
+  const view = new DataView(binBytes.buffer, binBytes.byteOffset, binBytes.byteLength);
+  let off = 0, count = 0;
+  while (off + 16 <= binBytes.length) {
+    const binNum = view.getUint32(off, true);
+    const flags  = view.getUint32(off + 4, true);
+    const size   = view.getUint32(off + 8, true);
+    const useCnt = view.getUint32(off + 12, true);
+    if (binNum === 0 || size === 0 || off + 16 + size > binBytes.length) {
+      off++;
+      continue;
+    }
+    off += 16;
+    const spriteData = binBytes.slice(off, off + size);
+    const elems = parseSprite(spriteData);
+    renderSpriteCard(cards, binNum, elems, spriteData);
+    off += size;
+    count++;
+  }
+  document.getElementById("status").textContent = `Loaded ${file.name} (${textBytes.length}B text, ${count} sprites)`;
+};
+function parseSprite(buf) {
+  const v = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const elems = [];
+  let off = 0, curColor = 15, curThick = 1;
+  while (off < buf.length) {
+    const op = buf[off++];
+    if (op === 0x00) break; 
+    else if (op === 0x01 && off < buf.length) { curColor = buf[off++] & 0x0F; }
+    else if (op === 0x02 && off < buf.length) { off++; } 
+    else if (op === 0x03 && off + 4 <= buf.length) { curThick = v.getInt32(off, true); off += 4; }
+    else if (op === 0x04 && off + 16 <= buf.length) { off += 16; } 
+    else if ((op === 0x08 || op === 0x15) && off + 8 <= buf.length) { 
+      elems.push({ type: "pt", color: curColor, thick: curThick, x: v.getInt32(off, true), y: v.getInt32(off + 4, true) });
+      off += 8;
+    } else if (op === 0x09 && off + 12 <= buf.length) { 
+      elems.push({ type: "pt3", color: curColor, thick: curThick, x: v.getInt32(off, true), y: v.getInt32(off + 4, true), z: v.getInt32(off + 8, true) });
+      off += 12;
+    } else if ((op === 0x0A || op === 0x0B || op === 0x10) && off + 16 <= buf.length) { 
+      elems.push({
+        type: "line", color: curColor, thick: curThick,
+        pts: [v.getInt32(off, true), v.getInt32(off + 4, true), v.getInt32(off + 8, true), v.getInt32(off + 12, true)]
+      });
+      off += 16;
+    } else if (op === 0x0C && off + 16 <= buf.length) { 
+      elems.push({
+        type: "rect", color: curColor,
+        pts: [v.getInt32(off, true), v.getInt32(off + 4, true), v.getInt32(off + 8, true), v.getInt32(off + 12, true)]
+      });
+      off += 16;
+    } else if (op === 0x0E && off + 12 <= buf.length) { 
+      elems.push({ type: "circle", color: curColor, thick: curThick, x: v.getInt32(off, true), y: v.getInt32(off + 4, true), r: v.getInt32(off + 8, true) });
+      off += 12;
+    } else if ((op === 0x0D || op === 0x11) && off + 4 <= buf.length) { 
+      const num = v.getInt32(off, true); off += 4;
+      if (num > 0 && off + num * 8 <= buf.length) {
+        const pts = [];
+        for (let i = 0; i < num; i++) pts.push([v.getInt32(off + i * 8, true), v.getInt32(off + i * 8 + 4, true)]);
+        elems.push({ type: "polyline", color: curColor, thick: curThick, pts });
+        off += num * 8;
+      } else break;
+    } else if (op === 0x0F && off + 12 <= buf.length) { 
+      const num = v.getInt32(off, true);
+      let x = v.getInt32(off + 4, true), y = v.getInt32(off + 8, true);
+      off += 12;
+      const dx = [1, 1, 0, -1, -1, -1, 0, 1], dy = [0, 1, 1, 1, 0, -1, -1, -1];
+      const pts = [[x, y]];
+      for (let i = 0; i < num; i++) {
+        const bit = i * 3, bi = off + (bit >> 3);
+        if (bi >= buf.length) break;
+        const word = buf[bi] | ((bi + 1 < buf.length ? buf[bi + 1] : 0) << 8);
+        const dir = (word >> (bit & 7)) & 7;
+        x += dx[dir]; y += dy[dir];
+        pts.push([x, y]);
+      }
+      off += (num * 3 + 7) >> 3;
+      elems.push({ type: "polyline", color: curColor, thick: curThick, pts });
+    } else if ((op === 0x12 || op === 0x13) && off + 20 <= buf.length) { 
+      const x = v.getInt32(off, true), y = v.getInt32(off + 4, true);
+      const w = v.getInt32(off + 8, true), h = v.getInt32(off + 12, true);
+      elems.push({ type: "circle", color: curColor, thick: curThick, x, y, r: Math.max(Math.abs(w), Math.abs(h)) });
+      off += (op === 0x13) ? 24 : 20;
+    } else if ((op === 0x14 || op === 0x16) && off + 8 <= buf.length) { 
+      off += 8;
+    } else if (op === 0x17 && off + 16 <= buf.length) { 
+      const bx = v.getInt32(off, true), by = v.getInt32(off + 4, true), bw = v.getInt32(off + 8, true), bh = v.getInt32(off + 12, true);
+      off += 16;
+      if (bw > 0 && bh > 0 && off + bw * bh <= buf.length) {
+        elems.push({ type: "bitmap", x: bx, y: by, w: bw, h: bh, px: buf.slice(off, off + bw * bh) });
+        off += bw * bh;
+      } else break;
+    } else if ((op === 0x18 || op === 0x19) && off + 8 <= buf.length) { 
+      let sx = 0, sy = 0, sz = 0;
+      if (op === 0x19 && off + 20 <= buf.length) {
+        sx = v.getInt32(off, true); sy = v.getInt32(off + 4, true); sz = v.getInt32(off + 8, true);
+        off += 12;
+      }
+      const vcnt = v.getInt32(off, true), tcnt = v.getInt32(off + 4, true);
+      off += 8;
+      if (vcnt >= 0 && tcnt >= 0 && off + vcnt * 12 + tcnt * 16 <= buf.length) {
+        const verts = [];
+        for (let i = 0; i < vcnt; i++) {
+          verts.push([v.getInt32(off, true) + sx, v.getInt32(off + 4, true) + sy, v.getInt32(off + 8, true) + sz]);
+          off += 12;
+        }
+        const tris = [];
+        for (let i = 0; i < tcnt; i++) {
+          tris.push({ color: v.getInt32(off, true) & 0x0F, v: [v.getInt32(off + 4, true), v.getInt32(off + 8, true), v.getInt32(off + 12, true)] });
+          off += 16;
+        }
+        elems.push({ type: "mesh", verts, tris });
+      } else {
+        elems.push({ type: "unknown", op: "0x" + op.toString(16), rem: buf.length - off });
+        break;
+      }
+    } else {
+      elems.push({ type: "unknown", op: "0x" + op.toString(16), rem: buf.length - off });
+      break;
+    }
+  }
+  return elems;
+}
+function downloadOBJ(binNum, elems) {
+  let obj = `# TempleOS Sprite <${binNum}>\n`, vOff = 1;
+  for (const e of elems) {
+    if (e.type === "mesh") {
+      for (const [x, y, z] of e.verts) obj += `v ${x} ${-y} ${z}\n`;
+      for (const t of e.tris) obj += `g ${PAL_NAMES[t.color]}\nf ${t.v[0] + vOff} ${t.v[1] + vOff} ${t.v[2] + vOff}\n`;
+      vOff += e.verts.length;
+    }
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([obj], { type: "text/plain" }));
+  a.download = `sprite_${binNum}.obj`;
+  a.click();
+}
+function renderSpriteCard(container, binNum, elems, rawBytes) {
+  const card = document.createElement("div");
+  card.className = "card";
+  const types = [...new Set(elems.map(e => e.type + (e.op ? `(${e.op})` : "")))].join(", ") || "empty";
+  const hasMesh = elems.some(e => e.type === "mesh");
+  const hdr = document.createElement("div");
+  hdr.className = "card-header";
+  hdr.innerHTML = `<span><b>Sprite &lt;${binNum}&gt;</b> (${rawBytes.length}B) &mdash; ${types}</span>`;
+  const btnGroup = document.createElement("div");
+  btnGroup.style.display = "flex";
+  btnGroup.style.gap = "6px";
+  const pngBtn = document.createElement("button");
+  pngBtn.className = "btn";
+  pngBtn.textContent = "Download .PNG";
+  pngBtn.onclick = () => {
+    const a = document.createElement("a");
+    a.href = cv.toDataURL("image/png");
+    a.download = `sprite_${binNum}.png`;
+    a.click();
+  };
+  btnGroup.appendChild(pngBtn);
+  if (hasMesh) {
+    const btn = document.createElement("button");
+    btn.className = "btn";
+    btn.textContent = "Download .OBJ";
+    btn.onclick = () => downloadOBJ(binNum, elems);
+    btnGroup.appendChild(btn);
+  }
+  hdr.appendChild(btnGroup);
+  card.appendChild(hdr);
+  const cv = document.createElement("canvas");
+  cv.width = 340; cv.height = 240;
+  card.appendChild(cv);
+  const info = document.createElement("div");
+  info.className = "controls";
+  info.textContent = "Drag mouse to rotate 3D | Scroll wheel to zoom";
+  card.appendChild(info);
+  container.appendChild(card);
+  const ctx = cv.getContext("2d");
+  let ry = 0.5, rx = 0.3, zoom = 1.4, drag = false, lx = 0, ly = 0;
+  cv.onmousedown = e => { drag = true; lx = e.clientX; ly = e.clientY; };
+  window.addEventListener("mouseup", () => drag = false);
+  window.addEventListener("mousemove", e => {
+    if (!drag) return;
+    ry += (e.clientX - lx) * 0.02;
+    rx += (e.clientY - ly) * 0.02;
+    lx = e.clientX; ly = e.clientY;
+    draw();
+  });
+  cv.onwheel = e => {
+    e.preventDefault();
+    zoom = Math.max(0.2, Math.min(8.0, zoom * (e.deltaY < 0 ? 1.15 : 0.87)));
+    draw();
+  };
+  function proj3(x, y, z, cyA, syA, cxA, sxA) {
+    let x1 = x * cyA + z * syA, z1 = -x * syA + z * cyA;
+    let y2 = y * cxA - z1 * sxA, z2 = y * sxA + z1 * cxA;
+    const s = (170 * zoom) / (z2 + 220);
+    return [170 + x1 * s, 130 + y2 * s, z2];
+  }
+  function draw() {
+    ctx.fillStyle = "#000"; ctx.fillRect(0, 0, cv.width, cv.height);
+    const cx = 150, cy = 110;
+    const cyA = Math.cos(ry), syA = Math.sin(ry), cxA = Math.cos(rx), sxA = Math.sin(rx);
+    for (const e of elems) {
+      if (e.type === "rect") {
+        ctx.fillStyle = PAL[e.color];
+        const [x1, y1, x2, y2] = e.pts;
+        ctx.fillRect(cx + x1 * zoom, cy + y1 * zoom, ((x2 - x1) || 1) * zoom, ((y2 - y1) || 1) * zoom);
+      } else if (e.type === "circle") {
+        ctx.strokeStyle = PAL[e.color]; ctx.lineWidth = e.thick || 1;
+        ctx.beginPath(); ctx.arc(cx + e.x * zoom, cy + e.y * zoom, Math.abs(e.r * zoom), 0, Math.PI * 2); ctx.stroke();
+      } else if (e.type === "line") {
+        ctx.strokeStyle = PAL[e.color]; ctx.lineWidth = e.thick || 1;
+        ctx.beginPath(); ctx.moveTo(cx + e.pts[0] * zoom, cy + e.pts[1] * zoom); ctx.lineTo(cx + e.pts[2] * zoom, cy + e.pts[3] * zoom); ctx.stroke();
+      } else if (e.type === "polyline") {
+        ctx.strokeStyle = PAL[e.color]; ctx.lineWidth = e.thick || 1;
+        ctx.beginPath();
+        e.pts.forEach(([px, py], i) => i === 0 ? ctx.moveTo(cx + px * zoom, cy + py * zoom) : ctx.lineTo(cx + px * zoom, cy + py * zoom));
+        ctx.stroke();
+      } else if (e.type === "pt") {
+        ctx.fillStyle = PAL[e.color];
+        ctx.fillRect(cx + e.x * zoom, cy + e.y * zoom, 2 * zoom, 2 * zoom);
+      } else if (e.type === "pt3") {
+        const p = proj3(e.x, e.y, e.z, cyA, syA, cxA, sxA);
+        ctx.fillStyle = PAL[e.color];
+        ctx.fillRect(p[0], p[1], 3, 3);
+      } else if (e.type === "bitmap") {
+        for (let py = 0; py < e.h; py++) {
+          for (let px = 0; px < e.w; px++) {
+            const c = e.px[py * e.w + px];
+            if (c < 16) { ctx.fillStyle = PAL[c]; ctx.fillRect(cx + (e.x + px) * zoom, cy + (e.y + py) * zoom, zoom, zoom); }
+          }
+        }
+      } else if (e.type === "mesh") {
+        const proj = e.verts.map(([x, y, z]) => proj3(x, y, z, cyA, syA, cxA, sxA));
+        const sorted = e.tris.map(t => ({ t, z: (proj[t.v[0]][2] + proj[t.v[1]][2] + proj[t.v[2]][2]) / 3 })).sort((a, b) => b.z - a.z);
+        for (const { t } of sorted) {
+          ctx.fillStyle = PAL[t.color];
+          ctx.beginPath();
+          ctx.moveTo(proj[t.v[0]][0], proj[t.v[0]][1]);
+          ctx.lineTo(proj[t.v[1]][0], proj[t.v[1]][1]);
+          ctx.lineTo(proj[t.v[2]][0], proj[t.v[2]][1]);
+          ctx.closePath(); ctx.fill();
+        }
+      }
+    }
+  }
+  draw();
+}
+</script>
+</body>
+</html>
